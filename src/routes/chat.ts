@@ -2,12 +2,14 @@ import { Router, Request, Response } from 'express';
 import { authMiddleware } from '../middleware/auth';
 import { getChatContext, persistChatExchange } from '../services/laravel.bridge';
 import { streamChat, ConversationMessage } from '../services/llm.provider';
+import { setCurrentToken } from '../services/mcp.client';
 
 export const chatRouter = Router();
 
-chatRouter.post('/chat', authMiddleware, async (req: Request, res: Response) => {
-  const { chat_id, message, system_prompt } = req.body as {
+chatRouter.post('/chat/stream', authMiddleware, async (req: Request, res: Response) => {
+  const { chat_id, conversationId: conversationIdRaw, message, system_prompt } = req.body as {
     chat_id?: number;
+    conversationId?: string | number;
     message: string;
     system_prompt?: string;
   };
@@ -19,6 +21,8 @@ chatRouter.post('/chat', authMiddleware, async (req: Request, res: Response) => 
     return;
   }
 
+  const resolvedChatId = chat_id ?? (conversationIdRaw !== undefined ? Number(conversationIdRaw) : undefined);
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -27,9 +31,9 @@ chatRouter.post('/chat', authMiddleware, async (req: Request, res: Response) => 
 
   let history: ConversationMessage[] = [];
 
-  if (chat_id) {
+  if (resolvedChatId && !isNaN(resolvedChatId)) {
     try {
-      const contextMessages = await getChatContext(token, chat_id);
+      const contextMessages = await getChatContext(token, resolvedChatId);
       history = contextMessages.map(m => ({ role: m.role, content: m.content }));
     } catch (err) {
       console.warn('[Chat] Could not load context, proceeding without history:', err);
@@ -37,6 +41,8 @@ chatRouter.post('/chat', authMiddleware, async (req: Request, res: Response) => 
   }
 
   history.push({ role: 'user', content: message });
+
+  setCurrentToken(token);
 
   let result: { finalText: string; toolLogs: unknown[] };
 
@@ -49,26 +55,24 @@ chatRouter.post('/chat', authMiddleware, async (req: Request, res: Response) => 
     return;
   }
 
-  let conversationId: number | null = null;
+  let persistedConversationId: number | null = null;
 
   try {
     const stored = await persistChatExchange(token, {
-      conversation_id: chat_id ?? null,
+      conversation_id: resolvedChatId || null,
       user_message: message,
       ai_response: result.finalText,
       tool_logs: result.toolLogs.length > 0 ? result.toolLogs : null,
     });
-    conversationId = stored.data.conversation.id;
+    persistedConversationId = stored.data.conversation.id;
   } catch (err) {
     console.error('[Chat] Failed to persist exchange to Laravel:', err);
   }
 
-  res.write(
-    `event: done\ndata: ${JSON.stringify({
-      conversation_id: conversationId,
-      full_text: result.finalText,
-    })}\n\n`
-  );
+  if (persistedConversationId) {
+    res.write(`data: ${JSON.stringify({ conversation_id: persistedConversationId })}\n\n`);
+  }
+  res.write(`data: [DONE]\n\n`);
 
   res.end();
 });

@@ -10,18 +10,29 @@ interface McpTool {
 
 let mcpClient: Client | null = null;
 let discoveredTools: McpTool[] = [];
+let currentAuthToken: string | null = null;
+
+export function setCurrentToken(token: string): void {
+  currentAuthToken = token;
+}
 
 export async function initMcpClient(): Promise<void> {
   const serverPath = process.env.MCP_SERVER_PATH;
+
   if (!serverPath) {
     throw new Error('MCP_SERVER_PATH is not set in environment.');
   }
 
-  const resolvedPath = path.resolve(__dirname, '../../', serverPath);
+  const resolvedPath = path.resolve(serverPath);
+  const mcpCwd = path.dirname(path.dirname(resolvedPath)); // da dist/index.js → root del server MCP
 
   const transport = new StdioClientTransport({
     command: 'node',
     args: [resolvedPath],
+    cwd: mcpCwd,
+    env: Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)
+    ),
   });
 
   mcpClient = new Client(
@@ -38,7 +49,20 @@ export async function initMcpClient(): Promise<void> {
 }
 
 export function getDiscoveredTools(): McpTool[] {
-  return discoveredTools;
+  return discoveredTools.map(t => {
+    const schema = t.inputSchema as { properties?: Record<string, unknown>; required?: string[] };
+    if (!schema.properties?.auth_token) return t;
+
+    const { auth_token: _, ...properties } = schema.properties;
+    return {
+      ...t,
+      inputSchema: {
+        ...schema,
+        properties,
+        required: (schema.required ?? []).filter((r: string) => r !== 'auth_token'),
+      },
+    };
+  });
 }
 
 export async function callTool(
@@ -49,8 +73,12 @@ export async function callTool(
     throw new Error('MCP client is not initialised.');
   }
 
+  const enrichedArgs = currentAuthToken
+    ? { ...args, auth_token: currentAuthToken }
+    : args;
+
   console.log(`[MCP] Calling tool: ${name}`, args);
-  const result = await mcpClient.callTool({ name, arguments: args });
+  const result = await mcpClient.callTool({ name, arguments: enrichedArgs });
   console.log(`[MCP] Tool result for ${name}:`, result.content);
 
   return result.content;

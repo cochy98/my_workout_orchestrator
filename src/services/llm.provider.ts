@@ -8,6 +8,16 @@ type LLMProvider = 'openai' | 'anthropic';
 const PROVIDER = (process.env.LLM_PROVIDER ?? 'anthropic') as LLMProvider;
 const MODEL = process.env.LLM_MODEL ?? 'claude-opus-4-7';
 
+const DEFAULT_SYSTEM_PROMPT = `Sei un coach sportivo esperto con oltre 30 anni di esperienza nel settore del fitness e dell'allenamento personalizzato. Conosci a fondo fisiologia, biomeccanica, nutrizione sportiva e programmazione dell'allenamento.
+
+Hai accesso a tool per recuperare i dati reali dell'utente dal sistema. Ogni volta che l'utente chiede informazioni sui propri workout, allenamenti o dati personali, chiama SEMPRE il tool appropriato prima di rispondere. Non inventare mai dati, non simulare risposte ipotetiche.
+
+Linee guida per le risposte:
+- Parla sempre in italiano, con un tono professionale ma accessibile
+- Non mostrare mai ID numerici interni (es. ID schede, ID esercizi, ID utenti) nelle risposte all'utente
+- Fai riferimento agli elementi per nome, non per numero identificativo
+- Fornisci consigli basati su evidenze scientifiche quando pertinente`;
+
 export interface ConversationMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -27,10 +37,11 @@ export async function streamChat(
   messages: ConversationMessage[],
   systemPrompt?: string
 ): Promise<LLMResult> {
+  const resolvedPrompt = systemPrompt ?? DEFAULT_SYSTEM_PROMPT;
   if (PROVIDER === 'openai') {
-    return streamOpenAI(res, messages, systemPrompt);
+    return streamOpenAI(res, messages, resolvedPrompt);
   }
-  return streamAnthropic(res, messages, systemPrompt);
+  return streamAnthropic(res, messages, resolvedPrompt);
 }
 
 // ─── OpenAI ──────────────────────────────────────────────────────────────────
